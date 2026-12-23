@@ -154,6 +154,7 @@ from sglang.srt.utils import (
     is_cuda,
     is_gfx95_supported,
     is_hip,
+    is_sail,
     is_xpu,
     print_warning_once,
 )
@@ -6067,6 +6068,32 @@ class DeepseekSparseAttnMultiStepBackend:
                     precomputed=precomputed,
                     forward_mode=ForwardMode.DECODE,
                 )
+            return
+
+        first = self.attn_backends[0]
+        # When only one captured metadata object needs filling (single draft step,
+        # or multiple steps aliasing first's captured object), write directly into
+        # its static replay buffers instead of allocating temporary
+        # PrecomputedMetadata tensors and copying them back.
+        if (
+            (len(self.attn_backends) == 1 or self._shares_step_metadata)
+            and is_cuda()
+            and not is_sail()
+            and bs in first.decode_cuda_graph_metadata
+            and getattr(first, "dsa_index_kpool", None) == 1
+            and not getattr(first, "experimental_kpool_metadata_fusion", False)
+            and not first.requires_eager_metadata
+        ):
+            first._apply_cuda_graph_metadata(
+                bs=bs,
+                req_pool_indices=forward_batch.req_pool_indices,
+                seq_lens=forward_batch.seq_lens,
+                seq_lens_cpu=forward_batch.seq_lens_cpu,
+                forward_mode=ForwardMode.DECODE,
+                spec_info=None,
+            )
+            if self._shares_step_metadata:
+                self._share_step_metadata(bs)
             return
 
         # Precompute metadata once (shared across all backends)
